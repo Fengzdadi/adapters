@@ -1,0 +1,27 @@
+jobs_dir: jobs
+n_attempts: 1
+timeout_multiplier: 1.0
+orchestrator:
+  type: local
+  n_concurrent_trials: 4
+  quiet: false
+environment:
+  type: docker
+  # type: daytona
+  force_build: true
+  delete: true
+  # env:
+  #   DAYTONA_API_KEY: ${DAYTONA_API_KEY}
+# The judge reads OPENAI_API_KEY, and optionally OPENAI_BASE_URL and
+# LONGMEMEVAL_JUDGE_MODEL, from the shell that runs harbor ([verifier.env] in
+# task.toml).
+agents:
+  - name: oracle
+  # To run codex instead (it also reads OPENAI_API_KEY and OPENAI_BASE_URL):
+  # - name: codex
+  #   model_name: openai/gpt-6-luna
+  #   kwargs:
+  #     reasoning_effort: medium
+  #     web_search: disabled
+datasets:
+  - path: datasets/longmemeval

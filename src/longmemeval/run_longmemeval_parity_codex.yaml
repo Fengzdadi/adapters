@@ -1,0 +1,39 @@
+# Harbor side of the parity experiment; run it once per parity run. The model,
+# codex version and reasoning effort are placeholders until the Harbor team
+# confirms them, and the upstream side must use the same values.
+#
+# codex reads OPENAI_API_KEY and OPENAI_BASE_URL from the shell that runs harbor,
+# and the judge gets them through [verifier.env] in task.toml.
+jobs_dir: jobs
+n_attempts: 1
+timeout_multiplier: 1.0
+
+orchestrator:
+  type: local
+  n_concurrent_trials: 4
+  quiet: false
+
+# Re-run trials that hit infrastructure or model API errors. Harbor's default
+# exclusions keep agent outcomes such as a timeout or a non-zero exit from
+# being retried; those are graded as they are.
+retry:
+  max_retries: 3
+
+environment:
+  type: docker
+  force_build: false
+  delete: true
+
+agents:
+  - name: codex
+    model_name: openai/gpt-6-luna
+    kwargs:
+      version: "0.166.0"
+      reasoning_effort: medium
+      web_search: disabled
+
+# All 500 questions. For the 150-question subset, generate it with
+#   uv run longmemeval --split parity --output-dir datasets/longmemeval-parity
+# and point the path there.
+datasets:
+  - path: datasets/longmemeval
