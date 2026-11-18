@@ -1,6 +1,8 @@
 # Harbor side of the parity experiment; run it once per parity run. The model,
 # codex version and reasoning effort are placeholders until the Harbor team
-# confirms them, and the upstream side must use the same values.
+# confirms them. The upstream side (harbor_parity/run_codex.py in the LongMemEval
+# fork) reads its agent, kwargs, retry, timeout and concurrency settings from
+# this file, so change them here, not on the harbor command line.
 #
 # codex reads OPENAI_API_KEY and OPENAI_BASE_URL from the shell that runs harbor,
 # and the judge gets them through [verifier.env] in task.toml.
@@ -21,6 +23,10 @@ retry:
 
 environment:
   type: docker
+  # For Daytona: type: daytona, harbor installed with the daytona extra
+  # (harbor[daytona]), and DAYTONA_API_KEY exported in the shell that runs
+  # harbor. Never list the key under environment.env, which is passed into
+  # every sandbox.
   force_build: false
   delete: true
 

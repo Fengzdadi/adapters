@@ -16,8 +16,8 @@
       {
         "benchmark_name": "LongMemEval",
         "metric": "accuracy",
-        "original": "<mean +/- sample_SEM, e.g. 45.2% +/- 1.3%>",
-        "harbor": "<mean +/- sample_SEM, e.g. 44.8% +/- 1.1%>",
+        "original": "<mean ± sample SEM, e.g. 45.2 ± 0.6245>",
+        "harbor": "<mean ± sample SEM, e.g. 44.8 ± 0.5132>",
         "original_runs": [],
         "harbor_runs": []
       }

@@ -7,11 +7,12 @@ orchestrator:
   quiet: false
 environment:
   type: docker
-  # type: daytona
+  # For Daytona: type: daytona, harbor installed with the daytona extra
+  # (harbor[daytona]), and DAYTONA_API_KEY exported in the shell that runs
+  # harbor. Never list the key under environment.env, which is passed into
+  # every sandbox.
   force_build: true
   delete: true
-  # env:
-  #   DAYTONA_API_KEY: ${DAYTONA_API_KEY}
 # The judge reads OPENAI_API_KEY, and optionally OPENAI_BASE_URL and
 # LONGMEMEVAL_JUDGE_MODEL, from the shell that runs harbor ([verifier.env] in
 # task.toml).
