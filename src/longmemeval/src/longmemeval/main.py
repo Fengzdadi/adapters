@@ -45,8 +45,9 @@ def main() -> None:
         "--split",
         choices=SPLITS,
         default="full",
-        help="'parity': the fixed 150-question stratified subset; 'sanity': 10 of "
-        "those, one per question type with and without abstention",
+        help="'parity': the fixed 25-question stratified subset (5%%); 'sanity': "
+        "the top-ranked question of each (question type, abstention) group of "
+        "the parity subset (7)",
     )
     parser.add_argument(
         "--data-file",

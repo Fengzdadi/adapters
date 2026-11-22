@@ -1,5 +1,5 @@
 #!/bin/bash
-# Oracle: answer with the reference answer from the dataset.
+# Oracle: answer with {oracle_source}
 set -euo pipefail
 
 mkdir -p /workspace

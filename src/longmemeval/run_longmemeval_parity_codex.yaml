@@ -1,6 +1,6 @@
-# Harbor side of the parity experiment; run it once per parity run. The model,
-# codex version and reasoning effort are placeholders until the Harbor team
-# confirms them. The upstream side (harbor_parity/run_codex.py in the LongMemEval
+# Harbor side of the parity experiment; run it once per parity run. The Harbor
+# team set the model (gpt-6-luna); the codex version and the reasoning effort
+# were chosen for this adapter. The upstream side (harbor_parity/run_codex.py in the LongMemEval
 # fork) reads its agent, kwargs, retry, timeout and concurrency settings from
 # this file, so change them here, not on the harbor command line.
 #
@@ -38,8 +38,8 @@ agents:
       reasoning_effort: medium
       web_search: disabled
 
-# All 500 questions. For the 150-question subset, generate it with
-#   uv run longmemeval --split parity --output-dir datasets/longmemeval-parity
-# and point the path there.
+# The 25-question parity subset (5% of the 500 questions). Generate it in
+# src/longmemeval with
+#   uv run longmemeval --split parity --output-dir ../../datasets/longmemeval-parity
 datasets:
-  - path: datasets/longmemeval
+  - path: datasets/longmemeval-parity

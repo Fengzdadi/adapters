@@ -5,6 +5,11 @@ orchestrator:
   type: local
   n_concurrent_trials: 4
   quiet: false
+# Retries trials that fail before grading, such as a failed image build. A failed
+# judge call leaves no reward.txt, which Harbor does not retry; run
+# `harbor job regrade` on the job instead.
+retry:
+  max_retries: 3
 environment:
   type: docker
   # For Daytona: type: daytona, harbor installed with the daytona extra

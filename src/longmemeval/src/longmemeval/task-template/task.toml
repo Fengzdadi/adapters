@@ -26,7 +26,7 @@ environment_mode = "separate"
 [verifier.env]
 OPENAI_API_KEY = "${OPENAI_API_KEY}"
 OPENAI_BASE_URL = "${OPENAI_BASE_URL:-https://api.openai.com/v1}"
-JUDGE_MODEL = "${LONGMEMEVAL_JUDGE_MODEL:-gpt-4o-2024-08-06}"
+JUDGE_MODEL = "${LONGMEMEVAL_JUDGE_MODEL:-gpt-4o}"
 
 [agent]
 timeout_sec = 1800.0

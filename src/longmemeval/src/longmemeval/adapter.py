@@ -10,6 +10,7 @@ https://github.com/xiaowu0162/LongMemEval (commit 9e0b455), run as
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -44,10 +45,25 @@ DEFAULT_CACHE_DIR = Path.home() / ".cache" / "harbor-longmemeval"
 TOPK_CONTEXT = 1000
 
 SPLITS = ("full", "parity", "sanity")
-PARITY_SIZE = 150
+PARITY_SIZE = 25  # 5% of the 500 questions, the parity size the Harbor team set
 PARITY_SEED = "longmemeval-parity-v1"
 
 ORACLE_EOF = "LONGMEMEVAL_ORACLE_EOF"
+# question_id -> the oracle's answer, for the questions whose dataset answer is
+# not a response the judge reliably accepts. Every single-session-preference
+# question needs one: its dataset answer is a rubric for a personalized response.
+ORACLE_ANSWERS_FILE = Path(__file__).parent / "oracle_answers.json"
+RUBRIC_QUESTION_TYPE = "single-session-preference"
+# Each completes solve.sh's "# Oracle: answer with" comment.
+DATASET_ORACLE_SOURCE = "the reference answer from the dataset."
+RUBRIC_ORACLE_SOURCE = (
+    "a response written for the adapter. For this question type\n"
+    "# the dataset's answer is a rubric for the response, not a response."
+)
+WRITTEN_ORACLE_SOURCE = (
+    "a response written for the adapter. The judge did not reliably\n"
+    "# accept the dataset's answer to this question as a response."
+)
 QUESTION_ID_RE = re.compile(r"[a-z0-9_]+")
 
 
@@ -74,6 +90,27 @@ def render_history(entry: dict) -> str:
 def is_abstention(question_id: str) -> bool:
     # Same rule as upstream evaluate_qa.py.
     return "_abs" in question_id
+
+
+@functools.cache
+def _oracle_answers() -> dict[str, str]:
+    return json.loads(ORACLE_ANSWERS_FILE.read_text(encoding="utf-8"))
+
+
+def oracle_answer(entry: dict) -> tuple[str, str]:
+    """Return the oracle's answer to a question, and where it comes from."""
+    question_id = entry["question_id"]
+    written = _oracle_answers().get(question_id)
+    if entry["question_type"] == RUBRIC_QUESTION_TYPE:
+        if written is None:
+            raise ValueError(
+                f"{question_id}: the dataset's answer is a rubric; add a response "
+                f"that meets it to {ORACLE_ANSWERS_FILE.name}"
+            )
+        return written, RUBRIC_ORACLE_SOURCE
+    if written is not None:
+        return written, WRITTEN_ORACLE_SOURCE
+    return str(entry["answer"]), DATASET_ORACLE_SOURCE
 
 
 def _strata(entries: list[dict]) -> dict[tuple[str, bool], list[dict]]:
@@ -120,8 +157,9 @@ def parity_subset(entries: list[dict]) -> list[dict]:
 def sanity_subset(entries: list[dict]) -> list[dict]:
     """The top-ranked parity question of each stratum, in file order.
 
-    A small run that covers every question type, with and without abstention.
-    ``--limit`` cannot do that: the first 70 questions are all single-session-user.
+    A small run with a question from every (question type, abstention) group of
+    the parity subset, so every question type is in it. ``--limit`` cannot do
+    that: the first 70 questions are all single-session-user.
     """
     chosen = {
         _ranked(members)[0]["question_id"]
@@ -239,7 +277,14 @@ class LongMemEvalAdapter:
         return entries
 
     def run(self) -> None:
-        selected = self.select(self.load_entries())
+        entries = self.load_entries()
+        unknown = sorted(set(_oracle_answers()) - {e["question_id"] for e in entries})
+        if unknown:
+            raise ValueError(
+                f"{ORACLE_ANSWERS_FILE.name} has answers for questions that are not "
+                f"in the data: {unknown}"
+            )
+        selected = self.select(entries)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         written = skipped = 0
         for entry in selected:
@@ -270,8 +315,8 @@ class LongMemEvalAdapter:
 
     def _write_task(self, entry: dict, task_dir: Path) -> None:
         question_id = entry["question_id"]
-        oracle_answer = str(entry["answer"])
-        if ORACLE_EOF in oracle_answer:
+        answer, source = oracle_answer(entry)
+        if ORACLE_EOF in answer:
             raise ValueError(f"{question_id}: answer contains the heredoc delimiter")
 
         shutil.copytree(
@@ -297,7 +342,11 @@ class LongMemEvalAdapter:
                 "{question}": entry["question"],
             },
         )
-        _fill(task_dir / "solution" / "solve.sh", {"{oracle_answer}": oracle_answer})
+        # The source first, so the answer is never scanned for placeholders.
+        _fill(
+            task_dir / "solution" / "solve.sh",
+            {"{oracle_source}": source, "{oracle_answer}": answer},
+        )
         (task_dir / "environment" / "history.md").write_text(
             render_history(entry), encoding="utf-8"
         )
