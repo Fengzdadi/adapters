@@ -1,61 +1,68 @@
-## LongMemEval → Harbor Adapter
-
-**Notice:**
-1. This is the template file for harbor adapter README. Please follow this structure and fill the contents and/or replace parts if necessary. If a prior version of the adapter code and README exists (i.e., under the `terminal-bench` repo), you could reuse some sections, but make sure they align with the new requirements and commands.
-2. Make sure your default task preparation dir is `datasets/longmemeval` instead of other default paths like `tasks/longmemeval`. If the prior version is using a different path, please update it accordingly.
-3. Read and understand our tutorial before you go — [agent version](https://www.harborframework.com/docs/datasets/adapters) or [human version](https://www.harborframework.com/docs/datasets/adapters-human).
+# LongMemEval → Harbor Adapter
 
 ## Overview
 
-Describe at a high level what LongMemEval evaluates. Include:
-- Task types, domains, languages, dataset size/splits
-- Provenance (paper/repo), licensing notes, known constraints
-- Any differences from similarly named benchmarks
-- Explicitly state how many tasks are in this adapter and how that number is derived from the source benchmark
-- Briefly mention the main modifications for adaptation (e.g., prompt changes for agents vs. LLMs, excluded tasks and reasons)
+This adapter converts all 500 questions from `longmemeval_s_cleaned.json` into 500 individual Harbor tasks, one task per question. They cover six question types (`multi-session`: 133, `temporal-reasoning`: 133, `knowledge-update`: 78, `single-session-user`: 70, `single-session-assistant`: 56, `single-session-preference`: 30), including 30 abstention questions whose IDs end with `_abs`. Each question has its own uniquely assembled chat history spanning 38–62 sessions (median 48, ~113k tokens / ~0.5 MB on average), so one task per question is the natural unit; with binary 0/1 rewards, Harbor's mean score across all tasks directly matches upstream Overall Accuracy without a custom `metric.py`. Compared with the upstream setup, the adapter places the chat history in `/app/history.md` rather than inlining it in the prompt, instructs the agent to write its answer to `/workspace/answer.txt`, copies the upstream judge prompts verbatim while requesting `gpt-4o` (upstream hardcodes `gpt-4o-2024-08-06`), and supplies written oracle answers for 31 questions.
+
+- **Source repository:** [xiaowu0162/LongMemEval](https://github.com/xiaowu0162/LongMemEval), compared at commit `9e0b455` (MIT)
+- **Paper:** [LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory](https://arxiv.org/abs/2410.10813) (Wu et al., ICLR 2025)
+- **Data:** [xiaowu0162/longmemeval-cleaned](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) at revision `98d7416c24c778c2fee6e6f3006e7a073259d48f`, file `longmemeval_s_cleaned.json` (sha256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`, MIT)
+- **Task count:** 500, one task per question
 
 ## What is LongMemEval?
 
-Write a short paragraph explaining the original benchmark, goals, and audience. Link to the paper and/or site. Clarify scoring/metrics used in the original.
+[LongMemEval](https://arxiv.org/abs/2410.10813) (Wu et al., ICLR 2025) evaluates the long-term interactive memory of chat assistants across five core abilities: information extraction, multi-session reasoning, knowledge updates, temporal reasoning, and abstention (declining to answer when evidence is absent). Each instance presents a long multi-session user–assistant chat history with dated sessions, followed by a question paired with a "current date". The benchmark defines three variants: `LongMemEval_S` (~115k tokens per question), `LongMemEval_M` (~500 sessions per question, 2.7 GB), and an oracle-session variant. This adapter implements the cleaned `LongMemEval_S` release, which upstream published in September 2025 to remove history sessions that interfered with answer correctness, and which the upstream README now points to as the official dataset. Upstream evaluation uses GPT-4o as an LLM judge with question-type-specific prompts to check whether the response contains the correct answer, reporting Overall Accuracy as the primary metric alongside Task-averaged Accuracy and Abstention Accuracy via `print_qa_metrics.py`.
 
 ## Adapter Features
 
-Bullet the notable features your adapter implements. Examples to tailor/remove:
-- Automatic repo/data management (clone, cache, cleanup)
-- Comprehensive task generation (schema extraction, solution validation, id mapping)
-- Dockerized environments; language/toolchain support
-- Evaluation specifics (pytest, judge, diff checks, speedups, resource limits)
-- Prompt adaptations vs. the original harness (if any)
+- Pinned data download: Fetches `longmemeval_s_cleaned.json` from Hugging Face at a pinned revision and verifies its SHA-256 checksum; `--data-file` validates local copies against the same checksum.
+- Byte-identical history formatting: Assembles `/app/history.md` using the same rules as upstream `prepare_prompt` (all sessions, equivalent to `TOPK=1000`, JSON format, stable sort by date string, stripping `has_answer` and session IDs), verified byte-for-byte across all 500 questions via `prepare_inputs.py --compare_dir` in the fork.
+- Minimal instruction changes: Copies the opening paragraph and `Current Date` / `Question` lines verbatim from the upstream `con` template, adding only the history file path/format and the `/workspace/answer.txt` output path without mentioning the benchmark name or `question_id`.
+- Verbatim judge prompts: Copies `get_anscheck_prompt` verbatim from upstream `evaluate_qa.py` (`9e0b455`) into `tests/llm_judge.py`, using `temperature=0`, `max_tokens=10`, binary scoring (`1` if the response contains `yes`), and the separate abstention prompt.
+- Answer loading and truncation: Reads up to 1 MB from `/workspace/answer.txt` and truncates to 2,000 `o200k` tokens before calling the judge; missing files, empty files, and symlinks score `0` directly without invoking the judge.
+- Transient-error retry and regrade safety: Retries only transient errors matching the OpenAI SDK policy (`408`, `409`, `429`, `5xx`, connection errors, and timeouts) up to 6 total attempts (5 retries); on failure, no reward file is written, so Harbor marks the trial invalid for `harbor job regrade` instead of scoring it `0`.
+- Isolated verification: Uses `environment_mode = "separate"`, so the verifier runs in a fresh container that receives only `/workspace/answer.txt` from the agent's environment (the agent never has access to `tests/`), and clears any stale reward file before grading.
+- Structured grading outputs: Writes `reward.txt` and `grading_details.json` (recording question type, abstention flag, raw judge response, and the model name the API reports).
+- Configurable judge model: Supports overriding the default `gpt-4o` judge via `LONGMEMEVAL_JUDGE_MODEL` (prefixed to avoid colliding with `JUDGE_MODEL` used by `hle` and `clbench`).
+- Real-judge oracle: `solve.sh` writes the reference answer to `/workspace/answer.txt`, and the verifier grades it with the real judge. For 31 questions it uses answers written in `oracle_answers.json`: the 30 preference questions (whose dataset answers are rubrics rather than responses), plus `80ec1f4f_abs`, whose dataset answer starts with "0." and was judged No, No, Yes in a 3-run check; its written answer says the information is not enough and mentions "museum or gallery" to match the question. These 31 answers were drafted with AI assistance and manually verified; all 500 tasks subsequently passed 3/3 judge runs.
+- Shared base image layer: Pins `python:3.13-slim` by digest and pre-installs `openai==3.42.1`, `tiktoken==0.14.0`, and the `o200k` vocabulary before `COPY history.md`, so grading requires no package downloads and all 500 task images share the dependency layer.
+- Built-in subsets: Provides `--split parity` (25 stratified tasks) and `--split sanity` (7 tasks) alongside the full 500-task set.
 
 ## Generated Task Structure
 
-Show the on-disk layout produced by this adapter. Replace or extend as needed:
 ```
-longmemeval/
-├── {task_id}/
-│   ├── task.toml                 # Task configuration
-│   ├── instruction.md            # Task instructions for the agent
-│   ├── environment/              # Container definition
-│   │   └── Dockerfile
-│   ├── solution/                 # Oracle/golden solution (optional if original benchmark doesn't have one)
-│   │   └── solve.sh
-│   └── tests/                    # Test assets and scripts
-│       └── test.sh               # Test execution script
+datasets/longmemeval/
+├── gpt4_4cd9eba1/                # task longmemeval/longmemeval-s__gpt4_4cd9eba1
+│   ├── task.toml                 # timeouts, resources, [verifier.env]
+│   ├── instruction.md            # the instruction given to the agent
+│   ├── environment/
+│   │   ├── Dockerfile            # python:3.13-slim pinned by digest, judge dependencies
+│   │   └── history.md            # chat history, copied to /app/history.md
+│   ├── solution/
+│   │   └── solve.sh              # oracle: writes the answer to /workspace/answer.txt
+│   └── tests/
+│       ├── test.sh               # runs the judge, writes the reward
+│       ├── llm_judge.py          # judge prompts copied from upstream evaluate_qa.py
+│       └── ground_truth.json     # question ID, question type, question, answer, abstention flag
+└── ...                           # 500 task directories, one per question_id
 ```
 
-And make sure your adapter code has a task-template directory that includes these files, even if they are empty or dummy. The adapter reads from the `task-template/` directory to replace/add contents and generate task directories correspondingly.
+Adapter code (`src/longmemeval/` in this repository):
 
-The adapter is scaffolded as a Python package via `uv init --package`. A typical adapter code directory looks as follows:
 ```
-adapters/longmemeval/
+src/longmemeval/
 ├── README.md
 ├── adapter_metadata.json
 ├── parity_experiment.json
 ├── pyproject.toml
+├── uv.lock
+├── run_longmemeval.yaml                # oracle job over datasets/longmemeval
+├── run_longmemeval_parity_codex.yaml   # Harbor side of the parity runs
 └── src/longmemeval/
     ├── __init__.py
-    ├── adapter.py
-    ├── main.py
+    ├── adapter.py                      # LongMemEvalAdapter with run()
+    ├── main.py                         # command-line entry point
+    ├── oracle_answers.json             # oracle answers written for 31 questions
     └── task-template/
         ├── task.toml
         ├── instruction.md
@@ -64,153 +71,242 @@ adapters/longmemeval/
         ├── solution/
         │   └── solve.sh
         └── tests/
-            └── test.sh
+            ├── test.sh
+            └── llm_judge.py
 ```
 
-> **Note:** `adapter.py` should define a `<Benchmark>Adapter` class with a `run()` method if possible; `main.py` constructs the adapter and calls `run()` through the standard CLI flags.
-
-
 ## Run Evaluation / Harness
-Harbor Registry & Datasets makes running adapter evaluation easy and flexible.
+
+The registry commands below (`-d longmemeval/longmemeval` for the full 500-task set, tag `v1.0`, and `-d longmemeval/longmemeval@parity` for the 25-task subset) will become available once [harbor-framework/harbor-datasets#327](https://github.com/harbor-framework/harbor-datasets/pull/327) is merged and published. Run all commands in this section from the `adapters` repository root using Harbor `0.27.0`; `OPENAI_API_KEY` is required even for oracle runs because oracle answers are graded by the LLM judge.
 
 ### Running with Datasets Registry
 
- Simply run
-
 ```bash
-# Use oracle agent (reference solution)
-uv run harbor run -d longmemeval
+# All 500 tasks with the oracle
+uvx --from harbor==0.27.0 harbor run -d longmemeval/longmemeval -a oracle
 
-# Use your specified agent and model
-uv run harbor run -d longmemeval -a <agent_name> -m "<model_name>"
+# Your agent and model on all 500 tasks, or on the 25-task parity subset
+uvx --from harbor==0.27.0 harbor run -d longmemeval/longmemeval -a <agent_name> -m "<model_name>"
+uvx --from harbor==0.27.0 harbor run -d longmemeval/longmemeval@parity -a <agent_name> -m "<model_name>"
 ```
-from the harbor root to evaluate on the entire dataset.
-
-> [For adapter creators]: You will need to (1) upload the prepared task directories to https://github.com/laude-institute/harbor-datasets (2) Add your dataset entries to [registry.json](../../../registry.json) following a similar format as others. Only after all the PRs are merged, can you run the above scripts (otherwise the datasets are not yet registered). At development time, use the scripts below to run experiments.
-
-However, if you choose to prepare the task directories locally and/or with custom versions/subsets for evaluation, you may either use `harbor run` or `harbor trial`. Instructions for using the adapter code to prepare task directories are provided in the [Usage](#usage-create-task-directories) session.
 
 ### Using Job Configurations
-The example configuration file(s) for the adapter is provided under `harbor/adapters/longmemeval`. You may either use `-c path/to/configuration.yaml` or `-p path/to/dataset` to run evaluation on the entire benchmark after preparing the task directories locally.
-
-> [For adapter creators]: Please specify the file(s), e.g., `run_longmemeval.yaml`, `run_longmemeval-python.yaml` for subsets/versions. Examples of config yaml can be seen from [harbor/examples/configs](../../../examples/configs/).
 
 ```bash
-# From the repository root
-# Run a job with the default adapter configuration
-uv run harbor run -c adapters/longmemeval/run_longmemeval.yaml -a <agent_name> -m "<model_name>"
+# Oracle over the locally generated tasks (see Usage)
+uvx --from harbor==0.27.0 harbor run -c src/longmemeval/run_longmemeval.yaml
 
-# Or run a job without configuration yaml but instead with locally prepared dataset path
-uv run harbor run -p datasets/longmemeval -a <agent_name> -m "<model_name>"
+# Your agent and model over the locally generated tasks
+uvx --from harbor==0.27.0 harbor run -p datasets/longmemeval -a <agent_name> -m "<model_name>"
 
-# Resume a previously started job
-uv run harbor job resume -p /path/to/jobs/directory
+# Resume an interrupted job
+uvx --from harbor==0.27.0 harbor job resume -p jobs/<job_name>
+
+# Run the verifier again on a finished job's answers, as a new job (the agent is not rerun)
+uvx --from harbor==0.27.0 harbor job regrade jobs/<job_name> -p datasets/longmemeval -o jobs --job-name <job_name>-regrade
 ```
 
-Results are saved in the `jobs/` directory by default (configurable via `jobs_dir` in the YAML config).
+The judge reads these from the shell that runs `harbor` (`[verifier.env]` in `task.toml`):
+
+| Variable | Required | Default |
+|----------|----------|---------|
+| `OPENAI_API_KEY` | yes | — |
+| `OPENAI_BASE_URL` | no | `https://api.openai.com/v1` |
+| `LONGMEMEVAL_JUDGE_MODEL` | no | `gpt-4o` |
 
 ### Running Individual Trial
 
-For quick testing or debugging a single task:
-
 ```bash
-# Run a single task with oracle (pre-written solution)
-uv run harbor trial start -p datasets/longmemeval/<task_id>
+# One task with the oracle
+uvx --from harbor==0.27.0 harbor trial start -p datasets/longmemeval/gpt4_4cd9eba1
 
-# Run a single task with a specific agent and model
-uv run harbor trial start -p datasets/longmemeval/<task_id> -a <agent_name> -m "<model_name>"
+# One task with your agent and model
+uvx --from harbor==0.27.0 harbor trial start -p datasets/longmemeval/gpt4_4cd9eba1 -a <agent_name> -m "<model_name>"
 ```
-
-Trial outputs are saved in the `trials/` directory by default (configurable via `--trials-dir`).
-
 
 ## Usage: Create Task Directories
 
 ```bash
-cd adapters/longmemeval
-uv run longmemeval --output-dir ../../datasets/longmemeval
+cd src/longmemeval
+uv sync
+uv run longmemeval                       # all 500 tasks into datasets/longmemeval
+uv run longmemeval --split parity --output-dir ../../datasets/longmemeval-parity
+uv run longmemeval --task-ids gpt4_4cd9eba1 --overwrite
 ```
 
-Available flags:
-- `--output-dir` — Directory to write generated tasks (defaults to `datasets/longmemeval` at the repo root)
-- `--limit` — Generate only the first N tasks
-- `--overwrite` — Overwrite existing tasks
-- `--task-ids` — Only generate specific task IDs
-
-Tasks are written to `datasets/longmemeval/` with one directory per task. Each task follows the structure shown in ["Generated Task Structure"](#generated-task-structure) above.
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--output-dir` | `datasets/longmemeval` at the repository root | Where the task directories are written |
+| `--limit N` | all | Generate only the first N tasks |
+| `--overwrite` | off | Overwrite existing task directories |
+| `--task-ids ID [ID ...]` | all | Generate only these question IDs |
+| `--variant` | `s` | Benchmark variant; only LongMemEval_S for now |
+| `--split` | `full` | `full` (500), `parity` (the 25-task stratified subset), `sanity` (7) |
+| `--data-file PATH` | download | Use a local copy of `longmemeval_s_cleaned.json`; its sha256 must match |
+| `--cache-dir PATH` | `~/.cache/harbor-longmemeval` | Where the downloaded data file is kept |
 
 ## Comparison with Original Benchmark (Parity)
 
-Summarize how you validated fidelity to the original benchmark. Include a small table of headline metrics and a pointer to `parity_experiment.json`. Report each score as **mean ± sample SEM**.
+Because upstream LongMemEval is a pure LLM benchmark with no agent harness (Scenario 2), we follow the LoCoMo approach: we forked upstream and added a Codex runner (`harbor_parity/run_codex.py`) so both sides run the same agent and model. Both sides share:
+
+- identical agent settings;
+- byte-identical instructions and history files;
+- identical container paths (`/app/history.md`, `/workspace`) and launch commands: `run_codex.py` copies the Codex command, environment variables, and `config.toml` of Harbor `0.27.0`'s codex agent, and reads its settings from the adapter's parity YAML and `task.toml`;
+- identical answer loading and normalization (`load_answer` and `normalize_hypothesis` imported from `llm_judge.py`);
+- identical error classification and retry rules (the fork calls Harbor `0.27.0`'s `Codex._classify_exec_error` and error policy directly).
+
+For grading, both sides send `gpt-4o` to the gateway. The original side runs upstream `evaluate_qa.py` unmodified, and the wrapper `evaluate.py` rewrites its hardcoded `gpt-4o-2024-08-06` request name to `gpt-4o` because the gateway does not serve the dated name. The gateway returned `gpt-4o-2024-11-20` on all 150 calls per side.
+
+Parity uses a 25-task subset (5% of 500, sized per team guidance) stratified by `(question_type × abstention)` with largest-remainder allocation and deterministic selection sorted by `sha256("longmemeval-parity-v1:<question_id>")`, so selection is independent of file order. All runs executed on local Docker (OrbStack) with Harbor `0.27.0`, running both sides concurrently at 4 trials per side.
 
 | Agent | Model | Metric | Number of Runs | Dataset Size | Original Benchmark Performance | Harbor Adapter Performance |
-|-------|-------|--------|------------------|--------------|------------------------------|----------------------------|
-| \<agent\>@\<agent_version\> | \<model\> | \<metric\> | \<n\> | \<size\> | \<x% ± y%\> | \<x% ± y%\> |
+|-------|-------|--------|----------------|--------------|--------------------------------|----------------------------|
+| codex@0.166.0 | gpt-6-luna-2026-09-22 | accuracy | 6 | 25 (5% of 500) | 88.00 ± 1.7889 | 92.00 ± 2.0656 |
 
-If there's a prior version parity experiment done in `terminal-bench`:
-- If your parity for Harbor is a direct comparison to the original benchmark (which we recommend if claude-4.5-haiku is easily supported), then you may only include these scores and do not need to include the `terminal-bench` parity.
-- However, if you are comparing to `terminal-bench` adapters, then please include both parity scores to show that "original <--> terminal bench adapter" and then "terminal bench adapter <--> harbor adapter".
+Accuracy in percent, mean ± sample SEM over runs; full numbers are in `parity_experiment.json`.
 
-Reproduction requirements and steps (mandatory):
-- Which repo/fork and commit to use for the original benchmark; which scripts/commands to run; any env variables needed
-- Which commands to run in Harbor to reproduce adapter-side results:
-  ```bash
-  uv run harbor run -c adapters/longmemeval/run_longmemeval.yaml -a <agent> -m "<model>"
-  ```
-- How to interpret the results/scores; if metrics are non-trivial, briefly explain their computation
+| Run | 1 | 2 | 3 | 4 | 5 | 6 | Range |
+|-----|---|---|---|---|---|---|-------|
+| Original | 88 | 88 | 80 | 88 | 92 | 92 | 80–92 |
+| Harbor | 96 | 92 | 96 | 84 | 96 | 88 | 84–96 |
+
+| Setting | Value |
+|---------|-------|
+| Agent | `codex@0.166.0`, `reasoning_effort: medium`, `web_search: disabled`, 4 concurrent trials per side |
+| Model | `openai/gpt-6-luna` in the job config; `gpt-6-luna-2026-09-22` from probe requests (see Notes & Caveats) |
+| Judge | `gpt-4o` sent on both sides (see Notes & Caveats); the gateway reported `gpt-4o-2024-11-20` on all 300 calls (150 per side) |
+| Subset | 25 tasks from `--split parity` |
+| Harbor | 0.27.0, local Docker |
+| Original side | [Fengzdadi/LongMemEval](https://github.com/Fengzdadi/LongMemEval/tree/harbor-parity), branch `harbor-parity`, commit `3884894` |
+| Harbor job config | `src/longmemeval/run_longmemeval_parity_codex.yaml` (adapter commit `b0261de`) |
+
+1. Initial 3 runs (2026-11-28): Original scored `85.33 ± 2.67` (range `80–88`) vs. Harbor `94.67 ± 1.33` (range `92–96`), with non-overlapping ranges.
+2. Debugging: Cross-grading all 75 answers from each side with the other side's judge yielded `150/150` exact agreement; the requests Codex sends to the model API, captured from both sides with a mock server, differ only in timestamps, random IDs, and command timings; Codex tool usage matched across sides (~4 tool calls and 100k–115k input tokens per task). Errors stemmed from stochastic search choices: for example, when Codex capped an `rg` call at 5,000 output tokens, the output was cut off before the line with the updated value, so it reported the old one.
+3. Diagnostic reruns: Rerunning the 9 discrepant tasks 5 additional times per side (diagnostic only, excluded from reported scores) gave Original `35/45` vs. Harbor `34/45` (Fisher's exact `p = 1.0`).
+4. Pre-registered expansion (2026-11-29): Before running, we pre-registered adding 3 runs per side and reporting all 6 runs with no further additions. Runs 4–6 scored `88, 92, 92` (Original, `68/75`) vs. `84, 96, 88` (Harbor, `67/75`).
+5. Final 6-run parity: Per-run ranges overlap (`80–92` Original vs. `84–96` Harbor). Total correct answers were `132/150` (Original) vs. `138/150` (Harbor; Fisher's exact `p = 0.34`, reported for reference only, since parity is judged by overlapping per-run ranges). Across all 6 runs, 15 tasks were answered correctly every time on both sides, while 10 tasks had at least one error (5 lower on Original, 3 higher on Original, 2 tied).
+
+- Exceptions and infrastructure reruns: Apart from the 4 trials interrupted by a host reboot (below), neither side had agent or verifier exceptions or invalid trials across the 6 runs, and transport-layer retry rules were never triggered. During Run 1, a host reboot interrupted 4 Harbor trials (3 during environment setup, 1 during artifact collection); these were rerun as infrastructure failures, and the original interrupted records are kept in the parity artifacts under `harbor_parity/replaced/run1/`.
+- Oracle: Full 500-task oracle run on Harbor `0.27.0` (2026-11-28) passed `500/500` (`mean = 1.000`, zero exceptions).
+- Judge proxy: Starting 2026-11-26, the gateway intermittently returned HTTP 403 `"User has been banned"` on some `gpt-4o` requests. Both sides routed judge calls through a local forwarder (`harbor_parity/judge_proxy.py`) that re-sends a request only on that specific 403, up to 30 attempts in total, and passes all other responses through unchanged; Codex requests did not use this proxy.
+- Score interpretation: Each run's score is the percentage of the 25 tasks judged correct; invalid trials are never dropped from the denominator (`score.py` requires all 25 tasks to be valid before scoring). Summary numbers report `mean ± sample SEM`, with parity determined by overlapping per-run ranges.
+- Artifacts: See [harborframework/parity-experiments#332](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/332). Because `harborframework/parity-experiments` currently exceeds Hugging Face's 1M-file repository limit ([harbor-framework/adapters#129](https://github.com/harbor-framework/adapters/issues/129)), files cannot be pushed directly to the shared repo; the complete artifacts are mirrored and pinned at [fengzc/longmemeval-parity-experiments@f87344b](https://huggingface.co/datasets/fengzc/longmemeval-parity-experiments/tree/f87344bc2a9316c01014a6e215e285291c8ee02b/adapters/longmemeval) and will be pushed unmodified to #332 once the limit is lifted.
+
+Original side, in the fork (both sides read `OPENAI_API_KEY`, and `OPENAI_BASE_URL` if set, from the shell):
+
+```bash
+# <adapters>: this repository, with datasets/longmemeval-parity generated (see Usage)
+# <data>: the directory holding longmemeval_s_cleaned.json, e.g. ~/.cache/harbor-longmemeval
+git clone -b harbor-parity https://github.com/Fengzdadi/LongMemEval.git && cd LongMemEval && git checkout 3884894
+uv venv -p 3.12 .venv && uv pip install --python .venv/bin/python -r harbor_parity/requirements.txt
+docker build -t longmemeval-codex:0.166.0 --build-arg CODEX_VERSION=0.166.0 harbor_parity
+mkdir -p harbor_parity/runs && ls <adapters>/datasets/longmemeval-parity > harbor_parity/runs/parity_ids.txt
+.venv/bin/python harbor_parity/prepare_inputs.py --in_file <data>/longmemeval_s_cleaned.json \
+  --out_dir harbor_parity/runs/inputs-parity --question_ids harbor_parity/runs/parity_ids.txt \
+  --compare_dir <adapters>/datasets/longmemeval-parity
+
+# One run; repeat with --out harbor_parity/runs/run2 … run6
+uvx --from harbor==0.27.0 python harbor_parity/run_codex.py --image longmemeval-codex:0.166.0 \
+  --job-config <adapters>/src/longmemeval/run_longmemeval_parity_codex.yaml \
+  --task-config <adapters>/datasets/longmemeval-parity/01493427/task.toml \
+  --inputs harbor_parity/runs/inputs-parity --out harbor_parity/runs/run1
+.venv/bin/python harbor_parity/evaluate.py harbor_parity/runs/run1 --ref <data>/longmemeval_s_cleaned.json
+```
+
+Harbor side, in this repository:
+
+```bash
+# One run; repeat with --job-name run2 … run6
+uvx --from harbor==0.27.0 harbor run -y -c src/longmemeval/run_longmemeval_parity_codex.yaml --job-name run1
+```
+
+Scores for both sides, in the fork:
+
+```bash
+python3 harbor_parity/score.py --questions harbor_parity/runs/inputs-parity/questions.json \
+  --original harbor_parity/runs/run{1..6} --harbor <adapters>/jobs/run{1..6} \
+  --results-dir harbor_parity/runs/results_collection
+```
+
+Judge proxy, only when the gateway refuses part of the judge requests with 403 "User has been banned":
+
+```bash
+# In the fork
+python3 harbor_parity/judge_proxy.py --log harbor_parity/runs/judge-proxy.jsonl
+# Harbor side: add --ve OPENAI_BASE_URL=http://host.docker.internal:18765/v1 to harbor run
+# Original side: run evaluate.py with OPENAI_BASE_URL=http://127.0.0.1:18765/v1
+```
+
+Links:
+
+- Adapter PR: [harbor-index/adapters#67](https://github.com/harbor-index/adapters/pull/67)
+- Dataset PR: [harbor-framework/harbor-datasets#327](https://github.com/harbor-framework/harbor-datasets/pull/327)
+- Parity experiments PR: [harborframework/parity-experiments#332](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/332)
+- Parity artifacts (mirror, pinned): [fengzc/longmemeval-parity-experiments@f87344b](https://huggingface.co/datasets/fengzc/longmemeval-parity-experiments/tree/f87344bc2a9316c01014a6e215e285291c8ee02b/adapters/longmemeval)
+- Hugging Face file limit: [harbor-framework/adapters#129](https://github.com/harbor-framework/adapters/issues/129)
+- Original-side fork: [Fengzdadi/LongMemEval @ harbor-parity](https://github.com/Fengzdadi/LongMemEval/tree/harbor-parity) (`3884894`)
 
 ## Notes & Caveats
 
-Call out known limitations, failing instances, large downloads, platform caveats, time/memory constraints, or evaluation differences vs. the original benchmark.
+- Judge model: Upstream hardcodes `gpt-4o-2024-08-06` (and `print_qa_metrics.py` asserts that name). Because the gateway does not serve that dated name, both sides send `gpt-4o` and received `gpt-4o-2024-11-20` on every call. OpenAI's deprecations page lists the `gpt-4o` snapshots for shutdown on 2027-01-14 (checked 2026-11-16); future runs can override the judge via `LONGMEMEVAL_JUDGE_MODEL`, though agreement with `gpt-4o-2024-11-20` has not been tested.
+- Agent model version: Requests use the alias `gpt-6-luna` because the gateway does not accept `gpt-6-luna-2026-09-22`. The dated version was confirmed via separate probe requests inspecting the `X-Ms-Served-Model` response header (16 probes on 2026-11-28 after runs 1–3; 4 probes on 2026-11-29 before runs 4–6); the parity runs themselves did not log response headers.
+- File-based history: Each history is ~0.5 MB, exceeding Linux's 128 KiB per-argument limit when Harbor passes the instruction as a CLI argument to Codex (the same constraint LoCoMo addresses). Because agents can `grep` or selectively read `/app/history.md` rather than ingesting the entire prompt in one forward pass, scores are not directly comparable to long-context baselines in the paper, nor is this an online "remember-as-you-chat" setup.
+- Instruction parity: Only the history file location/format and answer output path were added to the upstream prompt, identically on both sides.
+- History formatting quirks: Each session is stored as a single JSON line (several KB to tens of KB) with non-ASCII characters escaped as `\uXXXX`, so plain-text searches miss non-ASCII terms. A search match returns the whole line, so an agent's output cap can hide the line that matters (this happened during parity; see item 2 above), and Claude Code's `Read` tool truncates very long lines.
+- Answer truncation: Answers are truncated to 2,000 `o200k` tokens before grading (upstream generation cap is 800 tokens). No answers were truncated across all 6 parity runs (max 631 tokens, median ~90 tokens).
+- Empty answers: Missing files, empty files, and symlinks score `0` without calling the judge (whereas upstream sends empty strings to the judge); the fork follows the adapter's rule.
+- Judge failures: Failed judge calls leave no reward file, so Harbor marks the trial invalid rather than `0`, allowing `harbor job regrade` without rerunning the agent.
+- Written oracle answers: 31 questions use custom oracle answers in `oracle_answers.json` (see Adapter Features).
+- `LongMemEval_S` only: `LongMemEval_M` (2.7 GB) is not implemented; `--variant` is retained for future extension.
+- Dataset size: The 500 generated tasks total ~265 MB; each task builds its own image while sharing the pre-installed judge dependency layer.
+- Parity subset size: Parity was run on 25 tasks (5% of the full dataset), sized per team guidance.
+- Execution environment: Parity and oracle runs used local Docker rather than Daytona; the job YAML documents the settings needed to switch to Daytona.
 
 ## Installation / Prerequisites
 
-Adapters are managed as standalone uv Python packages. You can add or remove dependencies using `uv add` / `uv remove` from the adapter directory:
+- Docker
+- [uv](https://docs.astral.sh/uv/)
+- Harbor 0.27.0, run through `uvx --from harbor==0.27.0` as in the commands above
+- `OPENAI_API_KEY` for the judge (and for codex, if you run it); `OPENAI_BASE_URL` and `LONGMEMEVAL_JUDGE_MODEL` are optional
 
 ```bash
-cd adapters/longmemeval
-uv add datasets  # add a dependency
-uv remove datasets  # remove a dependency
+cd src/longmemeval
+uv sync
 ```
 
-List environment setup specific to this adapter (edit as needed):
-- Docker installed and running
-- Harbor installed and working (see main repository README)
-- Python environment with dependencies:
-  ```bash
-  cd adapters/longmemeval
-  uv sync
-  ```
-- Dataset-specific steps (e.g., creds, downloads):
-  - API keys for agents/models (export as environment variables)
-  - Large docker images, toolchains, or dataset downloads
-  - Any benchmark-specific dependencies
+On the first task-generation run, the adapter automatically downloads `longmemeval_s_cleaned.json` (277 MB) to `~/.cache/harbor-longmemeval` and verifies its SHA-256 checksum. You can also point to a local copy with `--data-file`.
 
 ## Troubleshooting
 
-List frequent issues and fixes (docker cleanup, timeouts, flaky tests, etc.).
+- `OPENAI_API_KEY` not set: Harbor fails immediately when resolving `${OPENAI_API_KEY}` in `task.toml`.
+- Trial has no reward (judge rejected, timed out, or exhausted `5xx` retries): Inspect the logs under the trial's `verifier/` directory, resolve the API issue, and run `harbor job regrade`.
+- Gateway rejects some judge requests with HTTP 403 `"User has been banned"`: Route judge calls through `harbor_parity/judge_proxy.py` in the fork, as shown in the Parity section.
+- SHA-256 mismatch on data file: The file does not match the pinned revision; replace it or omit `--data-file` to re-download automatically.
+- Reward is `0`: Check `verifier/grading_details.json` to see whether the answer file was missing/empty or the judge returned `no`.
+- Slow agent installation: Installing Codex locally takes 80–150 s per trial (Harbor's install timeout is 360 s) and slows down further at high concurrency.
 
 ## Citation
 
-Provide BibTeX or links to cite the original benchmark (and this adapter if desired):
 ```bibtex
-@article{<key>,
-  title={<benchmark_name>: <paper title>},
-  author={<authors>},
-  year={<year>},
-  url={<paper_or_repo_url>}
+@article{wu2024longmemeval,
+  title={LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory},
+  author={Di Wu and Hongwei Wang and Wenhao Yu and Yuwei Zhang and Kai-Wei Chang and Dong Yu},
+  year={2024},
+  eprint={2410.10813},
+  archivePrefix={arXiv},
+  primaryClass={cs.CL},
+  url={https://arxiv.org/abs/2410.10813},
 }
 ```
 
 ## Authors & Contributions
-This adapter is developed and maintained by [<your_name>](mailto:<your_email>) from the Harbor team.
+
+This adapter was created by [Fengze Cai](mailto:fc389@cornell.edu).
 
 **Issues and Contributions:**
-- Submit Issues and Pull Requests to the main repository
-- Follow the project's coding style and commit guidelines
+- Please report issues or submit pull requests to the [harbor-index/adapters](https://github.com/harbor-index/adapters) repository.
+- For dataset-related issues, refer to the [harbor-framework/harbor-datasets](https://github.com/harbor-framework/harbor-datasets) repository.
 
 ## Acknowledgement
 
-If you used API keys provided via [adapters/parity_api_instructions.md](../parity_api_instructions.md) for running parity experiments, please include the following acknowledgement:
-
-> API inference compute for running parity tests is generously supported by [2077AI](https://www.2077ai.com/) (https://www.2077ai.com/).
+API inference compute for running parity tests is generously supported by [2077AI](https://www.2077ai.com/) (https://www.2077ai.com/).
