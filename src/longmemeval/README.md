@@ -17,7 +17,7 @@ This adapter converts all 500 questions from `longmemeval_s_cleaned.json` into 5
 
 - Pinned data download: Fetches `longmemeval_s_cleaned.json` from Hugging Face at a pinned revision and verifies its SHA-256 checksum; `--data-file` validates local copies against the same checksum.
 - Byte-identical history formatting: Assembles `/app/history.md` using the same rules as upstream `prepare_prompt` (all sessions, equivalent to `TOPK=1000`, JSON format, stable sort by date string, stripping `has_answer` and session IDs), verified byte-for-byte across all 500 questions via `prepare_inputs.py --compare_dir` in the fork.
-- Minimal instruction changes: Copies the opening paragraph and `Current Date` / `Question` lines verbatim from the upstream `con` template, adding only the history file path/format and the `/workspace/answer.txt` output path without mentioning the benchmark name or `question_id`.
+- Minimal instruction changes: Copies the opening paragraph and `Current Date` / `Question` lines verbatim from the upstream `cot` template, replacing only the inline `History Chats:` block with the history file path/format and the closing `Answer (step by step):` with the `/workspace/answer.txt` output path, without mentioning the benchmark name or `question_id`.
 - Verbatim judge prompts: Copies `get_anscheck_prompt` verbatim from upstream `evaluate_qa.py` (`9e0b455`) into `tests/llm_judge.py`, using `temperature=0`, `max_tokens=10`, binary scoring (`1` if the response contains `yes`), and the separate abstention prompt.
 - Answer loading and truncation: Reads up to 1 MB from `/workspace/answer.txt` and truncates to 2,000 `o200k` tokens before calling the judge; missing files, empty files, and symlinks score `0` directly without invoking the judge.
 - Transient-error retry and regrade safety: Retries only transient errors matching the OpenAI SDK policy (`408`, `409`, `429`, `5xx`, connection errors, and timeouts) up to 6 total attempts (5 retries); on failure, no reward file is written, so Harbor marks the trial invalid for `harbor job regrade` instead of scoring it `0`.
@@ -192,11 +192,12 @@ Accuracy in percent, mean ± sample SEM over runs; full numbers are in `parity_e
 - Score interpretation: Each run's score is the percentage of the 25 tasks judged correct; invalid trials are never dropped from the denominator (`score.py` requires all 25 tasks to be valid before scoring). Summary numbers report `mean ± sample SEM`, with parity determined by overlapping per-run ranges.
 - Artifacts: See [harborframework/parity-experiments#332](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/332). Because `harborframework/parity-experiments` currently exceeds Hugging Face's 1M-file repository limit ([harbor-framework/adapters#129](https://github.com/harbor-framework/adapters/issues/129)), files cannot be pushed directly to the shared repo; the complete artifacts are mirrored and pinned at [fengzc/longmemeval-parity-experiments@f87344b](https://huggingface.co/datasets/fengzc/longmemeval-parity-experiments/tree/f87344bc2a9316c01014a6e215e285291c8ee02b/adapters/longmemeval) and will be pushed unmodified to #332 once the limit is lifted.
 
-Original side, in the fork (both sides read `OPENAI_API_KEY`, and `OPENAI_BASE_URL` if set, from the shell):
+Original side, in the fork (`run_codex.py` requires both `OPENAI_API_KEY` and `OPENAI_BASE_URL` in the shell; to use OpenAI directly, set `OPENAI_BASE_URL=https://api.openai.com/v1`):
 
 ```bash
 # <adapters>: this repository, with datasets/longmemeval-parity generated (see Usage)
 # <data>: the directory holding longmemeval_s_cleaned.json, e.g. ~/.cache/harbor-longmemeval
+# 3884894 is the code used for the parity runs; later commits on harbor-parity only change the README
 git clone -b harbor-parity https://github.com/Fengzdadi/LongMemEval.git && cd LongMemEval && git checkout 3884894
 uv venv -p 3.12 .venv && uv pip install --python .venv/bin/python -r harbor_parity/requirements.txt
 docker build -t longmemeval-codex:0.166.0 --build-arg CODEX_VERSION=0.166.0 harbor_parity
@@ -231,8 +232,10 @@ Scores for both sides, in the fork:
 Judge proxy, only when the gateway refuses part of the judge requests with 403 "User has been banned":
 
 ```bash
-# In the fork
-.venv/bin/python harbor_parity/judge_proxy.py --log harbor_parity/runs/judge-proxy.jsonl
+# In the fork. Always pass --upstream: the proxy forwards your API key to it, and
+# its default is the gateway used for the parity runs. <gateway-origin> has no /v1.
+.venv/bin/python harbor_parity/judge_proxy.py --upstream <gateway-origin> \
+  --log harbor_parity/runs/judge-proxy.jsonl
 # Harbor side: add --ve OPENAI_BASE_URL=http://host.docker.internal:18765/v1 to harbor run
 # Original side: run evaluate.py with OPENAI_BASE_URL=http://127.0.0.1:18765/v1
 ```
@@ -251,7 +254,7 @@ Links:
 - Judge model: Upstream hardcodes `gpt-4o-2024-08-06` (and `print_qa_metrics.py` asserts that name). Because the gateway does not serve that dated name, both sides send `gpt-4o` and received `gpt-4o-2024-11-20` on every call. OpenAI's deprecations page lists the `gpt-4o` snapshots for shutdown on 2027-01-14 (checked 2026-11-16); future runs can override the judge via `LONGMEMEVAL_JUDGE_MODEL`, though agreement with `gpt-4o-2024-11-20` has not been tested.
 - Agent model version: Requests use the alias `gpt-6-luna` because the gateway does not accept `gpt-6-luna-2026-09-22`. The dated version was confirmed via separate probe requests inspecting the `X-Ms-Served-Model` response header (16 probes on 2026-11-28 after runs 1–3; 4 probes on 2026-11-29 before runs 4–6); the parity runs themselves did not log response headers.
 - File-based history: Each history is ~0.5 MB, exceeding Linux's 128 KiB per-argument limit when Harbor passes the instruction as a CLI argument to Codex (the same constraint LoCoMo addresses). Because agents can `grep` or selectively read `/app/history.md` rather than ingesting the entire prompt in one forward pass, scores are not directly comparable to long-context baselines in the paper, nor is this an online "remember-as-you-chat" setup.
-- Instruction parity: Only the history file location/format and answer output path were added to the upstream prompt, identically on both sides.
+- Instruction parity: Only the history file location/format and answer output path were changed in the upstream prompt (replacing the inline history and the closing `Answer (step by step):`), identically on both sides.
 - History formatting quirks: Each session is stored as a single JSON line (several KB to tens of KB) with non-ASCII characters escaped as `\uXXXX`, so plain-text searches miss non-ASCII terms. A search match returns the whole line, so an agent's output cap can hide the line that matters (this happened during parity; see item 2 above), and Claude Code's `Read` tool truncates very long lines.
 - Answer truncation: Answers are truncated to 2,000 `o200k` tokens before grading (upstream generation cap is 800 tokens). No answers were truncated across all 6 parity runs (max 631 tokens, median ~90 tokens).
 - Empty answers: Missing files, empty files, and symlinks score `0` without calling the judge (whereas upstream sends empty strings to the judge); the fork follows the adapter's rule.
@@ -283,7 +286,7 @@ On the first task-generation run, the adapter automatically downloads `longmemev
 - Gateway rejects some judge requests with HTTP 403 `"User has been banned"`: Route judge calls through `harbor_parity/judge_proxy.py` in the fork, as shown in the Parity section.
 - SHA-256 mismatch on data file: The file does not match the pinned revision; replace it or omit `--data-file` to re-download automatically.
 - Reward is `0`: Check `verifier/grading_details.json` to see whether the answer file was missing/empty or the judge returned `no`.
-- Slow agent installation: Installing Codex locally takes 80–150 s per trial (Harbor's install timeout is 360 s) and slows down further at high concurrency.
+- Slow agent installation: Installing Codex locally took a median of 132 s per trial (54–287 s across the 150 Harbor parity trials; Harbor's install timeout is 360 s) and slows down further at high concurrency.
 
 ## Citation
 
