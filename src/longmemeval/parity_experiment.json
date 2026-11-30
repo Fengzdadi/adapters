@@ -7,7 +7,7 @@
     "adapted_benchmark_size": 500,
     "parity_benchmark_size": 25,
     "number_of_runs": 6,
-    "notes": null,
+    "notes": "Original side uses a Codex runner implemented in the fork; expanded from 3 to 6 runs per side after the first 3 runs' ranges did not overlap and diagnostics found no adaptation difference; actual judge snapshot reported by the gateway was gpt-4o-2024-11-20.",
     "original_parity_repo": "https://github.com/Fengzdadi/LongMemEval/tree/harbor-parity",
     "adapter_pr": ["https://github.com/harbor-index/adapters/pull/67"],
     "dataset_pr": ["https://github.com/harbor-framework/harbor-datasets/pull/327"],
