@@ -223,7 +223,7 @@ uvx --from harbor==0.27.0 harbor run -y -c src/longmemeval/run_longmemeval_parit
 Scores for both sides, in the fork:
 
 ```bash
-python3 harbor_parity/score.py --questions harbor_parity/runs/inputs-parity/questions.json \
+.venv/bin/python harbor_parity/score.py --questions harbor_parity/runs/inputs-parity/questions.json \
   --original harbor_parity/runs/run{1..6} --harbor <adapters>/jobs/run{1..6} \
   --results-dir harbor_parity/runs/results_collection
 ```
@@ -232,7 +232,7 @@ Judge proxy, only when the gateway refuses part of the judge requests with 403 "
 
 ```bash
 # In the fork
-python3 harbor_parity/judge_proxy.py --log harbor_parity/runs/judge-proxy.jsonl
+.venv/bin/python harbor_parity/judge_proxy.py --log harbor_parity/runs/judge-proxy.jsonl
 # Harbor side: add --ve OPENAI_BASE_URL=http://host.docker.internal:18765/v1 to harbor run
 # Original side: run evaluate.py with OPENAI_BASE_URL=http://127.0.0.1:18765/v1
 ```
