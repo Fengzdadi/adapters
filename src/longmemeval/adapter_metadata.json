@@ -9,7 +9,7 @@
         "harness": "llm",
         "supported_agents": ["None"],
         "adaptable": true,
-        "notes": null
+        "notes": "None"
       }
     ],
     "harbor_adapter": [
@@ -23,7 +23,7 @@
         "parity_matching_agents": ["codex@0.166.0+gpt-6-luna-2026-09-22"],
         "parity_unmatching_agents": ["None"],
         "parity_costs": "$2.5",
-        "notes": null
+        "notes": "None"
       }
     ]
   }
