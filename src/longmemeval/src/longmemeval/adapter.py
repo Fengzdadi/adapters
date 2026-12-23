@@ -66,6 +66,15 @@ WRITTEN_ORACLE_SOURCE = (
 )
 QUESTION_ID_RE = re.compile(r"[a-z0-9_]+")
 
+# One question's history has a GitHub token in it: a filler session repeats a
+# script that sets it, once in each of 3 turns. The token is masked, so that the
+# published task has no credential in it. The placeholder is as long as the
+# token, and nothing else in the history differs from upstream.
+TOKEN_QUESTION_ID = "gpt4_7a0daae1"
+TOKEN_COUNT = 3
+GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36}")
+TOKEN_PLACEHOLDER = "REDACTED_GITHUB_TOKEN_".ljust(40, "X")
+
 
 def render_history(entry: dict) -> str:
     """Return the "History Chats" block of upstream's prompt for one question."""
@@ -85,6 +94,17 @@ def render_history(entry: dict) -> str:
         )
         for i, (date, turns) in enumerate(chunks)
     )
+
+
+def mask_token(history: str) -> str:
+    """Mask the GitHub token in the history of TOKEN_QUESTION_ID."""
+    masked, count = GITHUB_TOKEN_RE.subn(TOKEN_PLACEHOLDER, history)
+    if count != TOKEN_COUNT:
+        raise ValueError(
+            f"{TOKEN_QUESTION_ID}: expected the GitHub token {TOKEN_COUNT} times "
+            f"in the history, found it {count} times"
+        )
+    return masked
 
 
 def is_abstention(question_id: str) -> bool:
@@ -347,9 +367,10 @@ class LongMemEvalAdapter:
             task_dir / "solution" / "solve.sh",
             {"{oracle_source}": source, "{oracle_answer}": answer},
         )
-        (task_dir / "environment" / "history.md").write_text(
-            render_history(entry), encoding="utf-8"
-        )
+        history = render_history(entry)
+        if question_id == TOKEN_QUESTION_ID:
+            history = mask_token(history)
+        (task_dir / "environment" / "history.md").write_text(history, encoding="utf-8")
         ground_truth = {
             "question_id": question_id,
             "question_type": entry["question_type"],
